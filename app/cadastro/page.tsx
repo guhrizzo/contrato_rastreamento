@@ -5,6 +5,7 @@ import React, { useState, useEffect, useRef, ChangeEvent, FormEvent } from 'reac
 import { motion, AnimatePresence } from 'motion/react';
 import SignatureCanvas from '../components/SignatureCanvas';
 import { sliceCanvasToPdfPages, collectSafeBreakOffsets } from '@/lib/pdfUtils';
+import { isoToBR, todayISO } from '@/lib/contractDate';
 import { formatCpf, formatCnpj, formatRg, formatPhone } from '@/lib/masks';
 import {
   User,
@@ -1708,7 +1709,7 @@ export default function CadastroInstalador() {
                <div style={{ marginTop: '24px', paddingTop: '12px', borderTop: '1px solid #e4e4e7', fontSize: '9.5px', color: '#71717a', lineHeight: '1.6' }}>
                  <strong style={{ color: '#09090b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Controle do Documento</strong>
                  <div style={{ marginTop: '4px' }}>
-                   Ficha nº {fichaNumero || 'pendente'} &nbsp;·&nbsp; Data de emissão: {new Date().toLocaleDateString('pt-BR')}
+                   Ficha nº {fichaNumero || 'pendente'} &nbsp;·&nbsp; Data de emissão: {isoToBR(todayISO())}
                  </div>
                  <div>Contratante: GRUPO PROTECT LTDA &nbsp;·&nbsp; Nome comercial: ProtectRastreamento.com</div>
                  <div>E-mail oficial para cancelamento: info@protectrastreamento.com</div>

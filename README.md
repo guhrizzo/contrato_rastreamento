@@ -16,7 +16,9 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### Acesso ao gerador de contratos
+
+Defina `CONTRACT_ACCESS_PASSWORD` com uma senha forte de 16 a 512 caracteres. Use `.env.local` para desenvolvimento e configure a mesma variável como um segredo do servidor na hospedagem. O gerador fica bloqueado quando a senha está ausente ou fora desse intervalo. Alterar a senha invalida as sessões existentes.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 

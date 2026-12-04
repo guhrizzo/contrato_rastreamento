@@ -1,17 +1,27 @@
 import { Resend } from 'resend';
 import { NextResponse } from 'next/server';
 import { getNextContractNumber } from '@/lib/firebaseAdmin';
+import { hasContractAccess } from '@/lib/contractAccess';
+import { CONTRACT_DATE_ERROR, isValidContractDate } from '@/lib/contractDate';
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 
 export async function POST(request: Request) {
+  if (!(await hasContractAccess())) {
+    return NextResponse.json({ error: 'Acesso restrito. Entre novamente para continuar.' }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
-    const { clientEmail, clientName, contractPdfBase64, contractPdfNome, contractNumber: reservedContractNumber } = body;
+    const { clientEmail, clientName, contractPdfBase64, contractPdfNome, contractDate, contractNumber: reservedContractNumber } = body;
 
     // Validações
     if (!clientEmail || !clientName || !contractPdfBase64) {
       return NextResponse.json({ error: 'Dados incompletos' }, { status: 400 });
+    }
+
+    if (!isValidContractDate(contractDate)) {
+      return NextResponse.json({ error: CONTRACT_DATE_ERROR }, { status: 400 });
     }
 
     // Validação básica de email
