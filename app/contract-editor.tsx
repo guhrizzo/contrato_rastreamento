@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import SignatureCanvas from "./components/SignatureCanvas";
+import ContractInvitations from "./components/ContractInvitations";
 import { sliceCanvasToPdfPages, collectSafeBreakOffsets } from "@/lib/pdfUtils";
 import { CONTRACT_DATE_ERROR, isValidContractDate, isoToBR, todayISO } from "@/lib/contractDate";
 import { formatCpfCnpj, formatRgCnh, formatPhone, formatCep } from "@/lib/masks";
@@ -273,7 +274,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
   const hasContractDateError = data.contractDate !== "" && !isValidContractDate(data.contractDate, minimumContractDate);
 
   // Função de validação
-  const isFormComplete = (): boolean => {
+  const hasCompleteContractData = (): boolean => {
     return (
       data.clientName.trim() !== "" &&
       data.clientDoc.trim() !== "" &&
@@ -289,11 +290,20 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
       data.selectedPlan.trim() !== "" &&
       isCustomPriceValid &&
       (data.serviceType !== "venda" || data.equipmentValue.trim() !== "") &&
-      isValidContractDate(data.contractDate) &&
-      signatureImage !== null &&
-      contratadaSignatureImage !== null
+      isValidContractDate(data.contractDate)
     );
   };
+
+  const isFormComplete = () =>
+    hasCompleteContractData() && signatureImage !== null && contratadaSignatureImage !== null;
+
+  const invitationBlockedReason = signatureImage
+    ? "O cliente já assinou neste editor. Limpe a assinatura local para gerar um convite."
+    : !hasCompleteContractData() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.clientEmail.trim())
+      ? "Preencha os dados do cliente e do plano, incluindo um e-mail válido."
+      : !contratadaSignatureImage
+        ? "Capture a assinatura da Protect para gerar o convite."
+        : null;
 
   useEffect(() => {
     const today = todayISO();
@@ -606,14 +616,12 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
   };
 
   // Gera o PDF completo do contrato (todas as páginas), reaproveitado tanto
-  // pelo botão "Salvar PDF" quanto pelo anexo enviado por e-mail.
-  const generateContractPdf = async () => {
+  // pelo botão "Salvar PDF", pelo anexo enviado por e-mail e pelos convites.
+  const generateContractPdf = async (snapshot?: HTMLElement) => {
     if (!isValidContractDate(data.contractDate)) throw new Error(CONTRACT_DATE_ERROR);
 
-    const element = document.getElementById("contract-pdf");
-    if (!element) throw new Error("Elemento do contrato não encontrado");
-
-    const clone = element.cloneNode(true) as HTMLElement;
+    const clone = snapshot ?? (contractRef.current?.cloneNode(true) as HTMLElement | undefined);
+    if (!clone) throw new Error("Elemento do contrato não encontrado");
     clone.style.position = 'absolute';
     clone.style.left = '-9999px';
     clone.style.top = '-9999px';
@@ -664,6 +672,45 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
     } finally {
       document.body.removeChild(clone);
     }
+  };
+
+  const prepareContractInvitation = async () => {
+    if (invitationBlockedReason) throw new Error(invitationBlockedReason);
+
+    const snapshot = contractRef.current?.cloneNode(true) as HTMLElement | undefined;
+    const numberElement = snapshot?.querySelector("[data-contract-number]");
+    const signaturePlaceholder = snapshot?.querySelector("[data-client-signature-placeholder]");
+    if (!snapshot || !numberElement || !signaturePlaceholder) {
+      throw new Error("Não foi possível preparar a prévia do contrato.");
+    }
+
+    const reservation = await fetch("/api/reserve-contract-number", { method: "POST" });
+    if (!reservation.ok) throw new Error("Não foi possível reservar o número do contrato.");
+    const result: { contractNumber?: unknown } | null = await reservation.json().catch(() => null);
+    const contractNumber = result?.contractNumber;
+    if (typeof contractNumber !== "number" || !Number.isSafeInteger(contractNumber) || contractNumber <= 0) {
+      throw new Error("A reserva não retornou um número de contrato válido.");
+    }
+
+    const number = String(contractNumber);
+    numberElement.textContent = number;
+    signaturePlaceholder.textContent = "O registro da assinatura do cliente será anexado após a confirmação.";
+    setData(prev => prev === data ? { ...prev, contractNumber: number } : prev);
+
+    const pdf = await generateContractPdf(snapshot);
+    pdf.setProperties({
+      title: `Contrato de rastreamento nº ${number}`,
+      subject: "Contrato para assinatura",
+      author: "Grupo Protect Ltda.",
+      creator: "Protect Rastreamento",
+    });
+
+    const payload = new FormData();
+    payload.set("pdf", pdf.output("blob"), `Contrato_${number}.pdf`);
+    payload.set("email", data.clientEmail.trim());
+    payload.set("name", data.clientName.trim());
+    payload.set("contractNumber", number);
+    return payload;
   };
 
   const handleSavePDF = async () => {
@@ -1990,6 +2037,11 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
                 <p className="text-xs text-zinc-500">Colete a assinatura do cliente e da Protect abaixo para incluí-las no contrato</p>
               </div>
 
+              <ContractInvitations
+                blockedReason={invitationBlockedReason}
+                prepareInvitation={prepareContractInvitation}
+              />
+
               {!isFormComplete() && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 flex gap-2">
                   <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -2185,7 +2237,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
               <h2 className="text-center font-extrabold text-xs uppercase tracking-wide mb-6 border-b border-zinc-200 pb-2">
                 {data.serviceType === "comodato"
                   ? "CONTRATO DE COMODATO DE EQUIPAMENTO E PRESTAÇÃO DE SERVIÇOS DE RASTREAMENTO"
-                  : "CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE RASTREAMENTO VEICULAR COM VENDA DE DISPOSITIVO"} Nº {data.contractNumber}
+                  : "CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE RASTREAMENTO VEICULAR COM VENDA DE DISPOSITIVO"} Nº <span data-contract-number>{data.contractNumber}</span>
               </h2>
 
               {/* CORPO */}
@@ -2406,7 +2458,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
                           className="max-h-12 object-contain"
                         />
                       ) : (
-                        <span className="text-[7pt] text-zinc-400 italic">Assinatura do Contratante</span>
+                        <span data-client-signature-placeholder className="text-[7pt] text-zinc-400 italic">Assinatura do Contratante</span>
                       )}
                     </div>
                     <p className="font-bold text-zinc-900 text-[8.5pt] truncate max-w-full">

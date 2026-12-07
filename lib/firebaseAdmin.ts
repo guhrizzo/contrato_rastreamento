@@ -12,7 +12,7 @@ if (!getApps().length) {
   });
 }
 
-const db = getFirestore();
+export const db = getFirestore();
 
 export async function getNextContractNumber(): Promise<number> {
   const docRef = db.collection('config').doc('contratos');
