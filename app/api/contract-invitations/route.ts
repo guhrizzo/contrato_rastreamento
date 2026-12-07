@@ -11,8 +11,10 @@ export async function GET(request: NextRequest) {
   if (!(await hasContractAccess())) return reply({ error: "Entre no sistema para continuar." }, 401);
   try {
     const before = request.nextUrl.searchParams.get("before");
+    const view = request.nextUrl.searchParams.get("view") ?? "history";
     if (before !== null && !INVITATION_ID.test(before)) throw new SigningError("Página inválida.", 400);
-    return reply(await listInvitations(before));
+    if (view !== "history" && view !== "archived") throw new SigningError("Histórico inválido.", 400);
+    return reply(await listInvitations(before, view));
   } catch (error) {
     return fail(error);
   }

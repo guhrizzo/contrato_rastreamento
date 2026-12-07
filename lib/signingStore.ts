@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash, randomBytes, randomInt } from "node:crypto";
+import { FieldValue } from "firebase-admin/firestore";
 import type { DocumentReference } from "firebase-admin/firestore";
 import { codeDigest, INVITATION_MS, sameDigest } from "./signingPolicy";
 import { SigningError } from "./signingHttp";
@@ -9,7 +10,6 @@ type Invitation = {
   name: string;
   email: string;
   contractNumber: number;
-  createdAt: number;
   expiresAt: number;
   signedAt: number | null;
   acceptanceVersion: string | null;
@@ -21,7 +21,10 @@ type Invitation = {
   lastCodeAt: number;
   codesSent: number;
   codeRequests: number;
-};
+} & (
+  | { createdAt: number; archivedAt?: never; archivedCreatedAt?: never }
+  | { createdAt?: never; archivedAt: number; archivedCreatedAt: number }
+);
 
 const collection = "contractSigningInvitations";
 const chunkSize = 400 * 1024;
@@ -66,7 +69,8 @@ export async function createInvitation(data: Pick<Invitation, "name" | "email" |
     const previousId = (await transaction.get(numberRef)).get("invitationId") as string | undefined;
     if (previousId) {
       const previous = (await transaction.get(records.doc(previousId))).data() as Invitation | undefined;
-      if (previous?.originalHash === entry.originalHash && previous.name === entry.name && previous.email === entry.email) {
+      if (previous && previous.archivedAt === undefined && previous.originalHash === entry.originalHash &&
+          previous.name === entry.name && previous.email === entry.email) {
         return previousId;
       }
       throw new SigningError("Este número já tem um convite associado. Confira o histórico.", 409);
@@ -85,18 +89,21 @@ export async function findInvitation(id: string) {
 }
 
 export function requireActive(invitation: Invitation | undefined, now: number): Invitation {
-  if (!invitation || invitation.revokedAt || invitation.expiresAt <= now) {
+  if (!invitation || invitation.archivedAt !== undefined || invitation.revokedAt || invitation.expiresAt <= now) {
     throw new SigningError("Link indisponível. Peça um novo link à Protect.", 404);
   }
   return invitation;
 }
 
-export async function listInvitations(before: string | null) {
+export async function listInvitations(before: string | null, view: "history" | "archived" = "history") {
   const { records } = await invitations();
-  let query = records.orderBy("createdAt", "desc").limit(pageSize + 1);
+  const sortField = view === "archived" ? "archivedAt" : "createdAt";
+  let query = records.orderBy(sortField, "desc").limit(pageSize + 1);
   if (before) {
     const cursor = await records.doc(before).get();
-    if (!cursor.exists) throw new SigningError("Página indisponível.", 400);
+    if (!cursor.exists || typeof cursor.get(sortField) !== "number") {
+      throw new SigningError("Página indisponível. Atualize a lista.", 400);
+    }
     query = query.startAfter(cursor);
   }
   const result = await query.get();
@@ -104,13 +111,16 @@ export async function listInvitations(before: string | null) {
   const now = Date.now();
   return {
     items: page.map((doc) => {
-      const { name, email, contractNumber, createdAt, expiresAt, signedAt, revokedAt } = doc.data() as Invitation;
-      const status = revokedAt ? "revoked" : signedAt ? "signed" : expiresAt <= now ? "expired" : "pending";
+      const invitation = doc.data() as Invitation;
+      const { name, email, contractNumber, expiresAt, signedAt, revokedAt, archivedAt } = invitation;
+      const createdAt = invitation.archivedAt === undefined ? invitation.createdAt : invitation.archivedCreatedAt;
+      const status = archivedAt !== undefined ? "archived" : revokedAt ? "revoked" : signedAt ? "signed" : expiresAt <= now ? "expired" : "pending";
       return {
         id: doc.id, name, email, contractNumber: String(contractNumber), status,
         createdAt: new Date(createdAt).toISOString(),
         expiresAt: new Date(expiresAt).toISOString(),
         signedAt: signedAt === null ? null : new Date(signedAt).toISOString(),
+        archivedAt: archivedAt === undefined ? null : new Date(archivedAt).toISOString(),
       };
     }),
     nextCursor: result.docs.length > pageSize ? page.at(-1)?.id ?? null : null,
@@ -124,6 +134,38 @@ export async function revokeInvitation(id: string) {
     const invitation = (await transaction.get(ref)).data() as Invitation | undefined;
     if (!invitation) throw new SigningError("Convite não encontrado.", 404);
     if (!invitation.revokedAt) transaction.update(ref, { revokedAt: Date.now(), challenge: null, pendingChallenge: null });
+  });
+}
+
+export async function deleteInvitation(id: string) {
+  const { db, records } = await invitations();
+  const ref = records.doc(id);
+  return db.runTransaction(async (transaction) => {
+    const invitation = (await transaction.get(ref)).data() as Invitation | undefined;
+    if (!invitation) throw new SigningError("Convite não encontrado.", 404);
+    if (invitation.archivedAt !== undefined) return { archived: true };
+
+    const archived = invitation.signedAt !== null;
+    if (archived && !invitation.signedHash) throw new SigningError("PDF assinado indisponível. O convite foi preservado.", 409);
+
+    const original = await transaction.get(ref.collection("original").select());
+    for (const chunk of original.docs) transaction.delete(chunk.ref);
+
+    if (archived) {
+      const now = Date.now();
+      transaction.update(ref, {
+        archivedAt: now,
+        archivedCreatedAt: invitation.createdAt,
+        createdAt: FieldValue.delete(),
+        revokedAt: invitation.revokedAt ?? now,
+        challenge: null,
+        pendingChallenge: null,
+      });
+    } else {
+      transaction.delete(ref);
+    }
+
+    return { archived };
   });
 }
 
