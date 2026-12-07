@@ -7,7 +7,7 @@ import ContractInvitations from "./components/ContractInvitations";
 import { sliceCanvasToPdfPages, collectSafeBreakOffsets } from "@/lib/pdfUtils";
 import { CONTRACT_DATE_ERROR, isValidContractDate, isoToBR, todayISO } from "@/lib/contractDate";
 import { formatCpfCnpj, formatRgCnh, formatPhone, formatCep } from "@/lib/masks";
-import { User, Car, Settings, PenTool, Heart, Printer, FileDown, CheckCircle, AlertCircle, MapPin, Phone, Mail, Building2, IdCard, Zap, DollarSign, Calendar, Hash, X, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, Info, Home as HomeIcon, Repeat, ShoppingCart } from "lucide-react";
+import { User, Car, Settings, PenTool, Link2, Heart, Printer, FileDown, CheckCircle, AlertCircle, MapPin, Phone, Mail, Building2, IdCard, Zap, DollarSign, Calendar, Hash, X, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, Info, Home as HomeIcon, Repeat, ShoppingCart } from "lucide-react";
 
 interface ContractData {
   // Contratante
@@ -188,7 +188,8 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
     contractNumber: "",
   });
 
-  const [activeTab, setActiveTab] = useState<"client" | "vehicle" | "plan" | "signature">("client");
+  const [activeTab, setActiveTab] = useState<"client" | "plan" | "signature" | "invitations">("client");
+  const invitationsTabRef = useRef<HTMLButtonElement>(null);
   const [signatureImage, setSignatureImage] = useState<string | null>(null);
   const [contratadaSignatureImage, setContratadaSignatureImage] = useState<string | null>(null);
   const [showPrintBlockDialog, setShowPrintBlockDialog] = useState(false);
@@ -302,7 +303,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
     : !hasCompleteContractData() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.clientEmail.trim())
       ? "Preencha os dados do cliente e do plano, incluindo um e-mail válido."
       : !contratadaSignatureImage
-        ? "Capture a assinatura da Protect para gerar o convite."
+        ? "Registre a assinatura da Protect na aba Assinar para gerar o link."
         : null;
 
   useEffect(() => {
@@ -1284,7 +1285,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
               )}
             </button>
           </div>
-          {!emailSent && (
+          {!emailSent && activeTab !== "invitations" && (
             <div className="mt-3.5 p-2.5 bg-amber-500/10 border border-amber-500/25 rounded-md text-[11px] text-amber-300 font-semibold leading-normal flex gap-2.5 items-start">
               <AlertTriangle className="w-3.5 h-3.5 text-brand-yellow shrink-0 mt-0.5" />
               <span>
@@ -1295,36 +1296,27 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
         </header>
 
         {/* NAVEGAÇÃO DE ABAS */}
-        <nav className="flex bg-zinc-100 border-b border-zinc-200 shrink-0">
-          <button
-            onClick={() => setActiveTab("client")}
-            className={`flex-1 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 py-2.5 sm:py-3 min-h-12 text-xs font-bold uppercase tracking-wider transition-all duration-200 border-b-2 cursor-pointer ${activeTab === "client"
+        <nav aria-label="Seções do contrato" className="grid grid-cols-4 bg-zinc-100 border-b border-zinc-200 shrink-0">
+          {([
+            { id: "client", label: "Cliente", Icon: User },
+            { id: "plan", label: "Plano", Icon: Settings },
+            { id: "signature", label: "Assinar", Icon: PenTool },
+            { id: "invitations", label: "Convites", Icon: Link2 },
+          ] as const).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              ref={id === "invitations" ? invitationsTabRef : undefined}
+              type="button"
+              aria-pressed={activeTab === id}
+              onClick={() => setActiveTab(id)}
+              className={`flex min-w-0 min-h-12 flex-col items-center justify-center gap-0.5 px-1 py-2 border-b-2 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand-black sm:py-2.5 ${activeTab === id
                 ? "bg-white border-brand-black text-brand-black"
                 : "border-transparent text-zinc-500 hover:text-brand-black hover:bg-zinc-50"
               }`}
-          >
-            <User className="w-4 h-4" /> Cliente
-          </button>
-
-          <button
-            onClick={() => setActiveTab("plan")}
-            className={`flex-1 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 py-2.5 sm:py-3 min-h-12 text-xs font-bold uppercase tracking-wider transition-all duration-200 border-b-2 cursor-pointer ${activeTab === "plan"
-                ? "bg-white border-brand-black text-brand-black"
-                : "border-transparent text-zinc-500 hover:text-brand-black hover:bg-zinc-50"
-              }`}
-          >
-            <Settings className="w-4 h-4" /> Plano
-          </button>
-
-          <button
-            onClick={() => setActiveTab("signature")}
-            className={`flex-1 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 py-2.5 sm:py-3 min-h-12 text-xs font-bold uppercase tracking-wider transition-all duration-200 border-b-2 cursor-pointer ${activeTab === "signature"
-                ? "bg-white border-brand-black text-brand-black"
-                : "border-transparent text-zinc-500 hover:text-brand-black hover:bg-zinc-50"
-              }`}
-          >
-            <PenTool className="w-4 h-4" /> Assinar
-          </button>
+            >
+              <Icon aria-hidden="true" className="w-4 h-4" /> {label}
+            </button>
+          ))}
         </nav>
 
         {/* FORMULÁRIO */}
@@ -2037,10 +2029,20 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
                 <p className="text-xs text-zinc-500">Colete a assinatura do cliente e da Protect abaixo para incluí-las no contrato</p>
               </div>
 
-              <ContractInvitations
-                blockedReason={invitationBlockedReason}
-                prepareInvitation={prepareContractInvitation}
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2">
+                <p className="text-xs text-zinc-600">O cliente vai assinar à distância?</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("invitations");
+                    invitationsTabRef.current?.focus();
+                  }}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-brand-black underline underline-offset-2 hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-brand-black"
+                >
+                  <Link2 aria-hidden="true" className="w-4 h-4" />
+                  Abrir Convites
+                </button>
+              </div>
 
               {!isFormComplete() && (
                 <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 flex gap-2">
@@ -2174,13 +2176,28 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
             </motion.div>
           )}
 
+          {activeTab === "invitations" && (
+            <motion.div
+              key="invitations"
+              initial={{ opacity: 0, x: 12 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -12 }}
+              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <ContractInvitations
+                blockedReason={invitationBlockedReason}
+                prepareInvitation={prepareContractInvitation}
+              />
+            </motion.div>
+          )}
+
           </AnimatePresence>
         </div>
 
         {/* FOOTER */}
         <footer className="p-3 sm:p-4 bg-zinc-50 border-t border-zinc-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-zinc-500 shrink-0">
-          <a href="https://www.instagram.com/xfassessoria/" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 hover:text-brand-black">
-            Desenvolvido por X Family
+          <a href="https://gustavorizzo.net.br/" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 hover:text-brand-black">
+            Desenvolvido por RizzoWeb
           </a>
           <div className="flex items-center gap-3">
             <span className="font-semibold text-brand-black">Contrato R+ v1.0</span>

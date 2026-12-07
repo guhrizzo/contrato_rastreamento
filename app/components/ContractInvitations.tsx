@@ -22,11 +22,11 @@ interface InvitationPage {
 
 const endpoint = "/api/contract-invitations";
 const unconfirmedCreation = "Não foi possível confirmar a criação. Atualize a lista e confira o histórico antes de gerar outro convite.";
-const statusLabels: Record<InvitationStatus, string> = {
-  pending: "Pendente",
-  signed: "Assinado",
-  expired: "Expirado",
-  revoked: "Revogado",
+const invitationStatuses: Record<InvitationStatus, { label: string; color: string }> = {
+  pending: { label: "Pendente", color: "bg-amber-100 text-amber-900" },
+  signed: { label: "Assinado", color: "bg-emerald-100 text-emerald-900" },
+  expired: { label: "Expirado", color: "bg-zinc-100 text-zinc-700" },
+  revoked: { label: "Revogado", color: "bg-red-100 text-red-900" },
 };
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const actionStyle = "rounded-md border border-zinc-300 px-3 py-2 text-xs font-semibold text-zinc-800 enabled:hover:bg-zinc-100 disabled:opacity-50";
@@ -212,7 +212,7 @@ export default function ContractInvitations({
           onClick={createInvitation}
           className="rounded-md bg-brand-yellow px-3 py-2 text-xs font-bold text-brand-black enabled:hover:brightness-95 disabled:opacity-50"
         >
-          {action === "create" ? "Gerando convite…" : "Gerar convite"}
+          {action === "create" ? "Gerando link…" : "Gerar link de assinatura"}
         </button>
       </div>
 
@@ -254,7 +254,9 @@ export default function ContractInvitations({
                   <p className="text-zinc-600">{invitation.email}</p>
                   <p className="text-zinc-600">Contrato nº {invitation.contractNumber}</p>
                 </div>
-                <span className="rounded bg-zinc-100 px-2 py-1 font-semibold text-zinc-800">{statusLabels[invitation.status]}</span>
+                <span className={`shrink-0 rounded px-2 py-1 font-semibold ${invitationStatuses[invitation.status].color}`}>
+                  {invitationStatuses[invitation.status].label}
+                </span>
               </div>
               <dl className="space-y-1 text-zinc-600">
                 <div><dt className="inline font-medium">Criação </dt><dd className="inline"><InvitationDate value={invitation.createdAt} /></dd></div>
