@@ -33,13 +33,11 @@ export function formatCpfCnpj(value: string): string {
 }
 
 /**
- * RG / CNH. A CNH tem 11 dígitos numéricos; o RG varia por estado, mas o
- * formato mais comum é 00.000.000-0 (o último caractere pode ser "X").
- * Até 9 caracteres aplica a máscara de RG; acima disso (CNH) mantém só dígitos.
+ * RG / CNH: até 11 caracteres alfanuméricos, com máscara para o RG tradicional.
  */
 export function formatRgCnh(value: string): string {
-  const raw = value.toUpperCase().replace(/[^\dX]/g, "");
-  if (raw.length > 9) return raw.replace(/\D/g, "").slice(0, 11);
+  const raw = value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 11);
+  if (!/^\d{0,9}$|^\d{8}X$/.test(raw)) return raw;
   return raw
     .replace(/^(\d{2})(\d)/, "$1.$2")
     .replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3")
