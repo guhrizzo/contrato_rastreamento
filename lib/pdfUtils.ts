@@ -1,3 +1,6 @@
+import type { jsPDF } from "jspdf";
+import type { SignaturePlacement } from "./signaturePlacement";
+
 /**
  * Utilitários compartilhados para exportar um elemento HTML (já convertido
  * em canvas pelo html2canvas) como um PDF multi-página via jsPDF.
@@ -45,16 +48,51 @@ export function collectSafeBreakOffsets(root: HTMLElement): number[] {
   return Array.from(offsets).sort((a, b) => a - b);
 }
 
+export const SIGNATURE_SLOT_ERROR = "Não foi possível localizar o campo de assinatura do cliente no PDF do convite.";
+
+type SignatureSlot = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  blockTop: number;
+  blockBottom: number;
+};
+
+/** Mede a área acima da linha e o bloco inteiro do cliente em pixels do canvas. */
+export function measureSignatureSlot(root: HTMLElement, scale: number): SignatureSlot | undefined {
+  const block = root.querySelector("[data-client-signature-block]");
+  const slot = block?.querySelector("[data-client-signature-slot]");
+  const styles = slot?.ownerDocument.defaultView?.getComputedStyle(slot);
+  if (!block || !slot || !styles) return;
+
+  const rootRect = root.getBoundingClientRect();
+  const rect = slot.getBoundingClientRect();
+  const blockRect = block.getBoundingClientRect();
+  const inset = 4;
+  const bottomBorder = parseFloat(styles.borderBottomWidth);
+
+  return {
+    left: (rect.left - rootRect.left + inset) * scale,
+    top: (rect.top - rootRect.top + inset) * scale,
+    right: (rect.right - rootRect.left - inset) * scale,
+    bottom: (rect.bottom - rootRect.top - bottomBorder - inset) * scale,
+    blockTop: (blockRect.top - rootRect.top) * scale,
+    blockBottom: (blockRect.bottom - rootRect.top) * scale,
+  };
+}
+
 /**
  * Fatia um canvas (resultado do html2canvas) em páginas A4 dentro de um
  * jsPDF já criado. Se `safeBreakOffsetsPx` for informado (offsets em
  * px do CANVAS, já multiplicados pela escala do html2canvas), cada corte é
  * ajustado pro offset seguro mais próximo do ideal — nunca cortando o meio
  * de um parágrafo, item de lista ou linha de tabela. Sem offsets, cai de
- * volta no corte de altura fixa (comportamento antigo).
+ * volta no corte de altura fixa (comportamento antigo). Para convites,
+ * protege o bloco de assinatura e retorna sua posição na página inteira.
  */
 export function sliceCanvasToPdfPages(
-  pdf: any,
+  pdf: Pick<jsPDF, "addImage" | "addPage">,
   canvas: HTMLCanvasElement,
   pdfWidthMm: number,
   pdfHeightMm: number,
@@ -63,18 +101,41 @@ export function sliceCanvasToPdfPages(
   // de requisição da hospedagem quando anexados ao e-mail ("Request
   // Entity Too Large"). Pra um documento de texto (não fotos), 0.82 ainda
   // fica nítido e reduz bastante o tamanho do arquivo.
-  quality = 0.82
-): void {
+  quality = 0.82,
+  signatureSlot?: SignatureSlot,
+) {
   const canvasWidthMm = pdfWidthMm;
   const canvasHeightMm = (canvas.height * canvasWidthMm) / canvas.width;
+  const idealPageHeightPx = (pdfHeightMm * canvas.width) / canvasWidthMm;
+  const protectedStart = Math.floor(signatureSlot?.blockTop ?? 0);
+  const protectedEnd = Math.ceil(signatureSlot?.blockBottom ?? 0);
+
+  if (signatureSlot && (
+    !Object.values(signatureSlot).every(Number.isFinite) ||
+    signatureSlot.left < 0 || signatureSlot.right > canvas.width || signatureSlot.left >= signatureSlot.right ||
+    signatureSlot.top < protectedStart || signatureSlot.bottom > protectedEnd || signatureSlot.top >= signatureSlot.bottom ||
+    protectedStart < 0 || protectedEnd > canvas.height || protectedEnd - protectedStart > Math.floor(idealPageHeightPx)
+  )) {
+    throw new Error(SIGNATURE_SLOT_ERROR);
+  }
+
+  function placementInSlice(pageIndex: number, startY: number, endY: number): SignaturePlacement | undefined {
+    if (!signatureSlot || protectedStart < startY || protectedEnd > endY) return;
+    return {
+      pageIndex,
+      x: signatureSlot.left / canvas.width,
+      y: 1 - (signatureSlot.bottom - startY) / idealPageHeightPx,
+      width: (signatureSlot.right - signatureSlot.left) / canvas.width,
+      height: (signatureSlot.bottom - signatureSlot.top) / idealPageHeightPx,
+    };
+  }
 
   if (canvasHeightMm <= pdfHeightMm) {
     const imgData = canvas.toDataURL("image/jpeg", quality);
     pdf.addImage(imgData, "JPEG", 0, 0, canvasWidthMm, canvasHeightMm);
-    return;
+    return placementInSlice(0, 0, canvas.height);
   }
 
-  const idealPageHeightPx = (pdfHeightMm * canvas.width) / canvasWidthMm;
   // IMPORTANTE: só procura um offset seguro pra TRÁS do corte ideal
   // (offset <= idealY), nunca pra frente. Uma página do PDF tem altura
   // fixa (uma folha A4); se o offset escolhido passasse do ideal, a fatia
@@ -101,8 +162,9 @@ export function sliceCanvasToPdfPages(
     return best !== null ? Math.floor(best) : Math.floor(idealY);
   }
 
-  let currentPage = 1;
+  let pageIndex = 0;
   let currentY = 0;
+  let signaturePlacement: ReturnType<typeof placementInSlice>;
 
   while (currentY < canvas.height) {
     const idealEndY = currentY + idealPageHeightPx;
@@ -118,6 +180,11 @@ export function sliceCanvasToPdfPages(
       }
     }
 
+    if (endY > protectedStart && endY < protectedEnd) {
+      // Se a página começa com o bloco, o corte ideal já comporta o bloco inteiro.
+      endY = protectedStart > currentY ? protectedStart : Math.floor(idealEndY);
+    }
+
     const heightToCrop = endY - currentY;
     const tempCanvas = document.createElement("canvas");
     tempCanvas.width = canvas.width;
@@ -128,12 +195,16 @@ export function sliceCanvasToPdfPages(
     }
 
     const croppedImgData = tempCanvas.toDataURL("image/jpeg", quality);
-    if (currentPage > 1) pdf.addPage();
+    if (pageIndex > 0) pdf.addPage();
 
     const heightInMm = (heightToCrop * canvasWidthMm) / canvas.width;
     pdf.addImage(croppedImgData, "JPEG", 0, 0, canvasWidthMm, heightInMm);
+    signaturePlacement ??= placementInSlice(pageIndex, currentY, endY);
 
     currentY = endY;
-    currentPage++;
+    pageIndex++;
   }
+
+  if (signatureSlot && !signaturePlacement) throw new Error(SIGNATURE_SLOT_ERROR);
+  return signaturePlacement;
 }

@@ -2,6 +2,7 @@ import "server-only";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import type { DocumentReference } from "firebase-admin/firestore";
+import { sameSignaturePlacement, type SignaturePlacement } from "./signaturePlacement";
 import { codeDigest, INVITATION_MS, sameDigest } from "./signingPolicy";
 import { SigningError } from "./signingHttp";
 
@@ -16,6 +17,7 @@ type Invitation = {
   revokedAt: number | null;
   originalHash: string;
   signedHash: string | null;
+  signaturePlacement?: SignaturePlacement;
   challenge: Challenge | null;
   pendingChallenge: Challenge | null;
   lastCodeAt: number;
@@ -54,7 +56,7 @@ function writePdf(
   }
 }
 
-export async function createInvitation(data: Pick<Invitation, "name" | "email" | "contractNumber">, pdf: Uint8Array) {
+export async function createInvitation(data: Pick<Invitation, "name" | "email" | "contractNumber" | "signaturePlacement">, pdf: Uint8Array) {
   const { db, records } = await invitations();
   const id = randomBytes(32).toString("base64url");
   const ref = records.doc(id);
@@ -70,7 +72,8 @@ export async function createInvitation(data: Pick<Invitation, "name" | "email" |
     if (previousId) {
       const previous = (await transaction.get(records.doc(previousId))).data() as Invitation | undefined;
       if (previous && previous.archivedAt === undefined && previous.originalHash === entry.originalHash &&
-          previous.name === entry.name && previous.email === entry.email) {
+          previous.name === entry.name && previous.email === entry.email &&
+          sameSignaturePlacement(previous.signaturePlacement, entry.signaturePlacement)) {
         return previousId;
       }
       throw new SigningError("Este número já tem um convite associado. Confira o histórico.", 409);

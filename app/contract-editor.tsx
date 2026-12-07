@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import SignatureCanvas from "./components/SignatureCanvas";
 import ContractInvitations from "./components/ContractInvitations";
-import { sliceCanvasToPdfPages, collectSafeBreakOffsets } from "@/lib/pdfUtils";
+import { collectSafeBreakOffsets, measureSignatureSlot, SIGNATURE_SLOT_ERROR, sliceCanvasToPdfPages } from "@/lib/pdfUtils";
 import { CONTRACT_DATE_ERROR, isValidContractDate, isoToBR, todayISO } from "@/lib/contractDate";
 import { formatCpfCnpj, formatRgCnh, formatPhone, formatCep } from "@/lib/masks";
 import { User, Car, Settings, PenTool, Link2, Heart, Printer, FileDown, CheckCircle, AlertCircle, MapPin, Phone, Mail, Building2, IdCard, Zap, DollarSign, Calendar, Hash, X, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, Info, Home as HomeIcon, Repeat, ShoppingCart } from "lucide-react";
@@ -485,7 +485,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
       // costumava sair "cortado" porque o Gmail (e outros clientes) trunca
       // mensagens cujo corpo HTML passa de ~102KB. Um PDF anexado não sofre
       // esse limite.
-      const pdf = await generateContractPdf();
+      const { pdf } = await generateContractPdf();
       const contractPdfBase64 = pdf.output("datauristring");
       const contractPdfNome = `Contrato_Rastreamento_${data.clientName.trim().replace(/\s+/g, "_") || "Cliente"}.pdf`;
 
@@ -618,10 +618,10 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
 
   // Gera o PDF completo do contrato (todas as páginas), reaproveitado tanto
   // pelo botão "Salvar PDF", pelo anexo enviado por e-mail e pelos convites.
-  const generateContractPdf = async (snapshot?: HTMLElement) => {
+  const generateContractPdf = async (invitationSnapshot?: HTMLElement) => {
     if (!isValidContractDate(data.contractDate)) throw new Error(CONTRACT_DATE_ERROR);
 
-    const clone = snapshot ?? (contractRef.current?.cloneNode(true) as HTMLElement | undefined);
+    const clone = invitationSnapshot ?? (contractRef.current?.cloneNode(true) as HTMLElement | undefined);
     if (!clone) throw new Error("Elemento do contrato não encontrado");
     clone.style.position = 'absolute';
     clone.style.left = '-9999px';
@@ -637,10 +637,10 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
     document.body.appendChild(clone);
 
     try {
-      // Mede, ainda com o clone no DOM (layout já calculado), o topo de
-      // cada parágrafo/item/linha de tabela — pontos seguros pra quebrar
-      // página sem cortar um bloco de texto ao meio.
-      const safeBreakOffsetsCss = collectSafeBreakOffsets(clone);
+      // Nos convites, mede o campo e as quebras no iframe usado para rasterizar.
+      let safeBreakOffsetsCss = invitationSnapshot ? [] : collectSafeBreakOffsets(clone);
+      let signatureSlot: ReturnType<typeof measureSignatureSlot>;
+      const scale = 1.4;
 
       const html2canvas = (await import("html2canvas-pro")).default;
       const { jsPDF } = await import("jspdf");
@@ -650,26 +650,36 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
         // grande — acima do limite de tamanho de requisição da hospedagem
         // (Cloudflare), retornando "Request Entity Too Large" em vez de
         // JSON e quebrando o envio. 1.4 ainda fica nítido para leitura.
-        scale: 1.4,
+        scale,
         useCORS: true,
         logging: false,
         backgroundColor: "#ffffff",
         width: 794,
-        height: clone.scrollHeight,
+        height: invitationSnapshot ? undefined : clone.scrollHeight,
         windowWidth: 794,
         windowHeight: clone.scrollHeight,
+        onclone: invitationSnapshot ? (_document, rasterRoot) => {
+          safeBreakOffsetsCss = collectSafeBreakOffsets(rasterRoot);
+          signatureSlot = measureSignatureSlot(rasterRoot, scale);
+        } : undefined,
       });
 
+      if (invitationSnapshot && !signatureSlot) throw new Error(SIGNATURE_SLOT_ERROR);
       const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
 
       // sliceCanvasToPdfPages fatia o canvas em páginas A4, ajustando cada
       // corte pro topo de bloco (parágrafo/item/linha de tabela) mais
       // próximo do ideal — nunca cortando texto ao meio.
-      const scaleFactor = canvas.width / 794;
+      const scaleFactor = invitationSnapshot ? scale : canvas.width / 794;
       const safeBreakOffsetsPx = safeBreakOffsetsCss.map((y) => y * scaleFactor);
-      sliceCanvasToPdfPages(pdf, canvas, 210, 297, safeBreakOffsetsPx);
+      const page = pdf.internal.pageSize;
+      const pageWidth = invitationSnapshot ? page.getWidth() : 210;
+      const pageHeight = invitationSnapshot ? page.getHeight() : 297;
+      const signaturePlacement = sliceCanvasToPdfPages(
+        pdf, canvas, pageWidth, pageHeight, safeBreakOffsetsPx, undefined, signatureSlot,
+      );
 
-      return pdf;
+      return { pdf, signaturePlacement };
     } finally {
       document.body.removeChild(clone);
     }
@@ -680,10 +690,11 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
 
     const snapshot = contractRef.current?.cloneNode(true) as HTMLElement | undefined;
     const numberElement = snapshot?.querySelector("[data-contract-number]");
-    const signaturePlaceholder = snapshot?.querySelector("[data-client-signature-placeholder]");
-    if (!snapshot || !numberElement || !signaturePlaceholder) {
+    const signaturePlaceholder = snapshot?.querySelector<HTMLElement>("[data-client-signature-slot] [data-client-signature-placeholder]");
+    if (!snapshot || !numberElement) {
       throw new Error("Não foi possível preparar a prévia do contrato.");
     }
+    if (!signaturePlaceholder) throw new Error(SIGNATURE_SLOT_ERROR);
 
     const reservation = await fetch("/api/reserve-contract-number", { method: "POST" });
     if (!reservation.ok) throw new Error("Não foi possível reservar o número do contrato.");
@@ -695,10 +706,11 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
 
     const number = String(contractNumber);
     numberElement.textContent = number;
-    signaturePlaceholder.textContent = "O registro da assinatura do cliente será anexado após a confirmação.";
+    signaturePlaceholder.style.visibility = "hidden";
     setData(prev => prev === data ? { ...prev, contractNumber: number } : prev);
 
-    const pdf = await generateContractPdf(snapshot);
+    const { pdf, signaturePlacement } = await generateContractPdf(snapshot);
+    if (!signaturePlacement) throw new Error(SIGNATURE_SLOT_ERROR);
     pdf.setProperties({
       title: `Contrato de rastreamento nº ${number}`,
       subject: "Contrato para assinatura",
@@ -711,6 +723,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
     payload.set("email", data.clientEmail.trim());
     payload.set("name", data.clientName.trim());
     payload.set("contractNumber", number);
+    payload.set("signaturePlacement", JSON.stringify(signaturePlacement));
     return payload;
   };
 
@@ -719,7 +732,7 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
 
     setIsGeneratingPDF(true);
     try {
-      const pdf = await generateContractPdf();
+      const { pdf } = await generateContractPdf();
       const fileName = `Contrato_Rastreamento_${data.clientName.trim().replace(/\s+/g, "_") || "Cliente"}.pdf`;
       pdf.save(fileName);
     } catch (err) {
@@ -2466,8 +2479,8 @@ export default function ContractEditor({ signOut }: { signOut: React.ReactNode }
                     <span className="mt-1 text-[6.5pt] font-bold uppercase tracking-wider text-zinc-400 bg-zinc-100 px-2 py-0.5 rounded">CONTRATADA</span>
                   </div>
 
-                  <div className="flex flex-col items-center">
-                    <div className="h-14 flex items-center justify-center w-full border-b-2 border-zinc-700 mb-1.5">
+                  <div data-client-signature-block className="flex flex-col items-center">
+                    <div data-client-signature-slot className="h-14 flex items-center justify-center w-full border-b-2 border-zinc-700 mb-1.5">
                       {signatureImage ? (
                         <img
                           src={signatureImage}

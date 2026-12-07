@@ -1,6 +1,7 @@
 import "server-only";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { PNG } from "pdf-lib/cjs/utils/png";
+import { readSignaturePlacement, type SignaturePlacement } from "./signaturePlacement";
 import { SigningError } from "./signingHttp";
 import { SIGNATURE_MAX_CHARS } from "./signingPolicy";
 
@@ -15,10 +16,25 @@ export async function loadContractPdf(bytes: Uint8Array) {
   }
 }
 
+export function validateSignaturePlacement(value: unknown, pdf: PDFDocument): SignaturePlacement {
+  const placement = readSignaturePlacement(value, pdf.getPageCount());
+  if (!placement || pdf.getPage(placement.pageIndex).getRotation().angle % 360 !== 0) {
+    throw new SigningError("O campo de assinatura está fora da página do contrato.", 400);
+  }
+  return placement;
+}
+
 export async function signContractPdf(
   original: Uint8Array,
   signature: string,
-  info: { name: string; email: string; contractNumber: number; originalHash: string; signedAt: number },
+  info: {
+    name: string;
+    email: string;
+    contractNumber: number;
+    originalHash: string;
+    signedAt: number;
+    signaturePlacement?: SignaturePlacement;
+  },
 ) {
   const pdf = await loadContractPdf(original);
   const encoded = signature.match(/^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/)?.[1];
@@ -46,6 +62,19 @@ export async function signContractPdf(
   const image = await pdf.embedPng(bytes).catch(() => {
     throw new SigningError("Assinatura inválida.", 400);
   });
+  if (info.signaturePlacement !== undefined) {
+    const placement = validateSignaturePlacement(info.signaturePlacement, pdf);
+    const fieldPage = pdf.getPage(placement.pageIndex);
+    const bounds = fieldPage.getCropBox();
+    const slotWidth = placement.width * bounds.width;
+    const slotHeight = placement.height * bounds.height;
+    const size = image.scaleToFit(slotWidth, slotHeight);
+    fieldPage.drawImage(image, {
+      x: bounds.x + placement.x * bounds.width + (slotWidth - size.width) / 2,
+      y: bounds.y + placement.y * bounds.height + (slotHeight - size.height) / 2,
+      ...size,
+    });
+  }
   const page = pdf.addPage([595.28, 841.89]);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);

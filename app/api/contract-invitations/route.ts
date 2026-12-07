@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { hasContractAccess } from "@/lib/contractAccess";
 import { boundedBody, fail, reply, requireSameOrigin, signingSecret, SigningError } from "@/lib/signingHttp";
 import { INVITATION_ID, MAX_PDF_BYTES } from "@/lib/signingPolicy";
-import { loadContractPdf } from "@/lib/signingPdf";
+import { loadContractPdf, validateSignaturePlacement } from "@/lib/signingPdf";
 import { createInvitation, listInvitations } from "@/lib/signingStore";
 
 export const runtime = "nodejs";
@@ -41,8 +41,21 @@ export async function POST(request: NextRequest) {
     }
     if (file.size > MAX_PDF_BYTES) throw new SigningError("O PDF pode ter no máximo 3 MB.", 413);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    await loadContractPdf(bytes);
-    const id = await createInvitation({ email, name, contractNumber }, bytes);
+    const pdf = await loadContractPdf(bytes);
+    const placementEntry = form?.get("signaturePlacement");
+    let placementData: unknown;
+    if (placementEntry !== null && placementEntry !== undefined) {
+      if (typeof placementEntry !== "string" || placementEntry.length > 1_000) {
+        throw new SigningError("Campo de assinatura inválido.", 400);
+      }
+      try {
+        placementData = JSON.parse(placementEntry);
+      } catch {
+        throw new SigningError("Campo de assinatura inválido.", 400);
+      }
+    }
+    const signaturePlacement = placementData === undefined ? undefined : validateSignaturePlacement(placementData, pdf);
+    const id = await createInvitation({ email, name, contractNumber, ...(signaturePlacement && { signaturePlacement }) }, bytes);
     return reply({ id }, 201);
   } catch (error) {
     return fail(error);

@@ -67,6 +67,7 @@ new Function("require", "exports", source)((moduleName) => {
   if (moduleName === "./firebaseAdmin") return { db };
   if (moduleName === "./signingHttp") return { SigningError };
   if (moduleName === "./signingPolicy") return {};
+  if (moduleName === "./signaturePlacement") return load("./signaturePlacement.ts");
   return load(moduleName);
 }, moduleExports);
 test("excluir bloqueia o link e preserva somente o PDF dos convites assinados", async () => {
